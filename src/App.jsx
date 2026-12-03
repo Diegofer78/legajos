@@ -75,7 +75,12 @@ function horasEsperadasDia(emp, year, month, day) {
   return Number(emp.jornadaNormal) || 0;
 }
 
-function computeLiquidacionCompleta(emp, key) {
+// Si el mes está cerrado devuelve la liquidación guardada; con live=true calcula siempre desde los datos actuales.
+function computeLiquidacionCompleta(emp, key, live = false) {
+  if (!live) {
+    const cerrada = (emp.liquidacionesCerradas || {})[key];
+    if (cerrada && cerrada.liq) return { ...cerrada.liq, cerrada: true, cerradoEn: cerrada.cerradoEn };
+  }
   const { year, month } = keyParts(key);
   const valorHora = Number(emp.valorHora) || 0;
   const jornada = Number(emp.jornadaNormal) || 0;
@@ -177,6 +182,8 @@ function computeLiquidacionCompleta(emp, key) {
     horasNoTrabajadas, montoNoTrabajadas, noTrabajadasDetalle,
     montoFaltas, faltasDetalle, totalHaberes,
     totalAdelantos, totalMercaderia, totalEmbargos, totalDeducciones, neto,
+    adelantosDetalle: (mes.adelantos || []).map((x) => ({ ...x })),
+    mercaderiaDetalle: (mes.mercaderia || []).map((x) => ({ ...x })),
   };
 }
 
@@ -494,6 +501,13 @@ export default function LegajosApp({ onLogout }) {
   const [editMode, setEditMode] = useState(false);
   const [newEmployeeId, setNewEmployeeId] = useState(null);
   const editSnapshotRef = useRef(null);
+  const selFlag = useRef(false);
+  const autoSelect = (e) => {
+    const t = e.target;
+    if (t && t.tagName === "INPUT" && ["text", "number", "search", "tel", "email", "url", ""].includes(t.type) && !t.readOnly && !t.disabled) {
+      try { t.select(); selFlag.current = true; } catch (err) {}
+    }
+  };
 
   const now = new Date();
   const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
@@ -502,8 +516,6 @@ export default function LegajosApp({ onLogout }) {
   const [novedadesEmployeeId, setNovedadesEmployeeId] = useState(null);
   const [cfDesde, setCfDesde] = useState(monthKey(now.getFullYear(), now.getMonth()));
   const [liquidacionEmployeeId, setLiquidacionEmployeeId] = useState(null);
-  const [liquidacionResult, setLiquidacionResult] = useState(null);
-  const [liqMasiva, setLiqMasiva] = useState(null); // { key, sucursal, filas:[{emp, liq}] }
   const [boletaSemana, setBoletaSemana] = useState(1);
   const [seleccionActivos, setSeleccionActivos] = useState({}); // { [empId]: boolean } — no presente = seleccionado
   const [aguinaldoEmployeeId, setAguinaldoEmployeeId] = useState(null);
@@ -764,7 +776,6 @@ export default function LegajosApp({ onLogout }) {
         return { ...emp, calendario: { ...(emp.calendario || {}), [key]: dias } };
       });
       setEmpleados(next);
-      setLiquidacionResult(null);
       await persistList(next);
       flash(`Horas esperadas cargadas en ${grupo.length} legajo(s)`);
     });
@@ -809,31 +820,39 @@ export default function LegajosApp({ onLogout }) {
   };
   const guardarVacaciones = async () => { await persistList(empleados); };
 
-  useEffect(() => {
-    setLiquidacionResult(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liquidacionEmployeeId, key]);
+  // La liquidación se calcula sola al abrir el legajo; si el mes está cerrado se muestra la guardada.
+  const liquidacionVigente = liquidacionEmployee ? computeLiquidacionCompleta(liquidacionEmployee, key) : null;
+  const grupoLiq = empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
+  const ambitoLiq = sucursalFiltro ? `la sucursal ${sucursalFiltro}` : "todas las sucursales";
+  const mesTxt = `${MESES[cursor.month]} ${cursor.year}`;
 
-  const actualizarLiquidacion = () => {
-    if (!liquidacionEmployee) return;
-    const resultado = computeLiquidacionCompleta(liquidacionEmployee, key);
-    setLiquidacionResult({ employeeId: liquidacionEmployee.id, key, ...resultado });
-    flash("Liquidación actualizada");
+  const aplicarCierre = async (grupo, cerrar) => {
+    const ids = new Set(grupo.map((e) => e.id));
+    const next = empleados.map((emp) => {
+      if (!ids.has(emp.id)) return emp;
+      const lc = { ...(emp.liquidacionesCerradas || {}) };
+      if (cerrar) {
+        if (lc[key]) return emp;
+        lc[key] = { cerradoEn: new Date().toISOString().slice(0, 10), liq: computeLiquidacionCompleta(emp, key, true) };
+      } else {
+        delete lc[key];
+      }
+      return { ...emp, liquidacionesCerradas: lc };
+    });
+    setEmpleados(next);
+    await persistList(next);
+    flash(cerrar ? `Mes ${mesTxt} cerrado` : `Mes ${mesTxt} reabierto`);
   };
-
-  const actualizarTodasLiquidaciones = () => {
-    const grupo = empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
-    if (grupo.length === 0) { flash("No hay legajos para liquidar"); return; }
-    const filas = grupo.map((emp) => ({ emp, liq: computeLiquidacionCompleta(emp, key) }));
-    setLiqMasiva({ key, sucursal: sucursalFiltro, filas });
-    if (liquidacionEmployee) {
-      const f = filas.find((x) => x.emp.id === liquidacionEmployee.id);
-      if (f) setLiquidacionResult({ employeeId: f.emp.id, key, ...f.liq });
-    }
-    flash(`Liquidaciones actualizadas (${filas.length})`);
+  const cerrarMesGrupo = () => {
+    if (grupoLiq.length === 0) { flash("No hay legajos"); return; }
+    askConfirm(`Se va a cerrar la liquidación de ${mesTxt} para ${grupoLiq.length} legajo(s) de ${ambitoLiq}. Quedará guardada tal como está hoy y no cambiará aunque modifiques básico, calendario o novedades. Podés reabrirla después. ¿Continuar?`, () => aplicarCierre(grupoLiq, true));
   };
-
-  const liquidacionVigente = liquidacionResult && liquidacionResult.employeeId === liquidacionEmployeeId && liquidacionResult.key === key ? liquidacionResult : null;
+  const reabrirMesGrupo = () => {
+    if (grupoLiq.length === 0) { flash("No hay legajos"); return; }
+    askConfirm(`Se va a reabrir ${mesTxt} para ${grupoLiq.length} legajo(s) de ${ambitoLiq}. Volverán a calcularse con los datos actuales. ¿Continuar?`, () => aplicarCierre(grupoLiq, false));
+  };
+  const cerrarMesIndividual = () => liquidacionEmployee && askConfirm(`Se va a cerrar la liquidación de ${mesTxt} de este legajo y quedará guardada tal como está hoy. ¿Continuar?`, () => aplicarCierre([liquidacionEmployee], true));
+  const reabrirMesIndividual = () => liquidacionEmployee && askConfirm(`Se va a reabrir ${mesTxt} de este legajo. Volverá a calcularse con los datos actuales. ¿Continuar?`, () => aplicarCierre([liquidacionEmployee], false));
 
   // ---- boletas semanales (pago en cuenta corriente, 4 pagos por mes) ----
   const getPagos = (emp) => (emp.pagosSemanales || {})[key] || emptyPagos();
@@ -995,7 +1014,7 @@ export default function LegajosApp({ onLogout }) {
     const recibos = seleccionados.map((emp) => {
       const liq = computeLiquidacionCompleta(emp, key);
       const pagos = getPagos(emp);
-      const mes = (emp.novedades || {})[key] || {};
+      const mes = { adelantos: liq.adelantosDetalle || [], mercaderia: liq.mercaderiaDetalle || [] };
       const nombre = escapeHtml(emp.nombre || emp.apellido ? `${emp.nombre || "—"} ${emp.apellido || "—"}` : "Legajo sin nombre");
 
       const haberes = [
@@ -1400,10 +1419,10 @@ export default function LegajosApp({ onLogout }) {
     : [];
 
   const totalAdelantosMes = section === "estadisticas"
-    ? filteredActivos.reduce((s, e) => s + ((e.novedades || {})[key]?.adelantos || []).reduce((s2, a) => s2 + (Number(a.monto) || 0), 0), 0)
+    ? filteredActivos.reduce((s, e) => s + computeLiquidacionCompleta(e, key).totalAdelantos, 0)
     : 0;
   const totalMercaderiaMes = section === "estadisticas"
-    ? filteredActivos.reduce((s, e) => s + ((e.novedades || {})[key]?.mercaderia || []).reduce((s2, m2) => s2 + (Number(m2.monto) || 0), 0), 0)
+    ? filteredActivos.reduce((s, e) => s + computeLiquidacionCompleta(e, key).totalMercaderia, 0)
     : 0;
 
   const TABS = [
@@ -1422,7 +1441,7 @@ export default function LegajosApp({ onLogout }) {
   const totalAdelantos = mesNov ? sumaMonto(mesNov.adelantos) : 0;
 
   return (
-    <div className="app">
+    <div className="app" onFocus={autoSelect} onMouseUp={(e) => { if (selFlag.current) { e.preventDefault(); selFlag.current = false; } }}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Spectral:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
 
@@ -1539,6 +1558,11 @@ export default function LegajosApp({ onLogout }) {
 
         .row-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
         .row-item { display: grid; gap: 8px; align-items: end; padding: 12px; background: var(--paper); border-radius: 3px; }
+        input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+        input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .badge-cerrado { background: #e7ede9; color: var(--primary-dark); border-radius: 10px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; }
+        .badge-abierto { color: var(--ink-soft); font-size: 11.5px; }
+        .cierre-aviso { background: #f6e9e2; border: 1px solid var(--warn); color: #7a3a1d; border-radius: 3px; padding: 8px 14px; font-size: 12.5px; margin-bottom: 16px; }
         .liq-tabla { width: 100%; border-collapse: collapse; font-size: 13px; }
         .liq-tabla th, .liq-tabla td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
         .liq-tabla th:first-child, .liq-tabla td:first-child, .liq-tabla th:nth-child(2), .liq-tabla td:nth-child(2) { text-align: left; }
@@ -1770,7 +1794,8 @@ export default function LegajosApp({ onLogout }) {
               <option value="">Todas las sucursales</option>
               {sucursales.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
-            <button className="btn-save" onClick={actualizarTodasLiquidaciones}>Actualizar todas las liquidaciones{sucursalFiltro ? " (sucursal)" : ""}</button>
+            <button className="btn-save" onClick={cerrarMesGrupo}>Cerrar mes{sucursalFiltro ? " (sucursal)" : " (todos)"}</button>
+            <button className="btn-secondary" onClick={reabrirMesGrupo}>Reabrir mes{sucursalFiltro ? " (sucursal)" : " (todos)"}</button>
           </div>
         )}
         {section === "aguinaldo" && (
@@ -2211,6 +2236,7 @@ export default function LegajosApp({ onLogout }) {
               </div>
             </div>
 
+            {((novedadesEmployee.liquidacionesCerradas || {})[key]) && <div className="cierre-aviso">Este mes está cerrado en Liquidación: los cambios no modifican lo ya liquidado. Para que se reflejen, reabrí el mes.</div>}
             <SectionCard accent="var(--warn)" title="Adelantos" subtitle="Dinero adelantado durante el mes, se descuenta de la liquidación.">
               <div className="row-list">
                 {(mesNov.adelantos || []).map((a) => (
@@ -2269,6 +2295,7 @@ export default function LegajosApp({ onLogout }) {
               </div>
             </div>
 
+            {((calendarEmployee.liquidacionesCerradas || {})[key]) && <div className="cierre-aviso">Este mes está cerrado en Liquidación: los cambios no modifican lo ya liquidado. Para que se reflejen, reabrí el mes.</div>}
             <SectionCard
               accent="var(--primary)" title="Calendario"
               subtitle={`Editá horas, marcá falta (✕) o feriado (★) en cualquier día. Usá "Carga de horas esperadas" para completar el mes según lo definido en Horas esperadas.`}
@@ -2319,39 +2346,48 @@ export default function LegajosApp({ onLogout }) {
           </>
         )}
 
-        {section === "liquidacion" && !liquidacionEmployee && (
-          <div className="empty-main">
-            <h2>Ningún legajo seleccionado</h2>
-            <p>Elegí un legajo de la lista para ver su liquidación del mes, o tocá "Actualizar todas las liquidaciones" para recalcular todas.</p>
-          </div>
-        )}
-
-        {section === "liquidacion" && !liquidacionEmployee && liqMasiva && (() => {
-          const vig = liqMasiva.key === key;
-          const filas = vig ? liqMasiva.filas.map((f) => ({ emp: empleados.find((e) => e.id === f.emp.id) || f.emp, liq: f.liq })) : [];
+        {section === "liquidacion" && !liquidacionEmployee && (() => {
+          const filas = grupoLiq.map((emp) => ({ emp, liq: computeLiquidacionCompleta(emp, key) }));
           const tot = (c) => filas.reduce((t, f) => t + (Number(f.liq[c]) || 0), 0);
+          const nCerr = filas.filter((f) => f.liq.cerrada).length;
           return (
-            <SectionCard accent="var(--primary)" title={`Liquidaciones — ${MESES[cursor.month]} ${cursor.year}`} subtitle={vig ? `${filas.length} legajo(s) · ${liqMasiva.sucursal || "todas las sucursales"}. Tocá un legajo de la lista para ver el detalle.` : "El mes cambió: tocá \"Actualizar todas las liquidaciones\" para calcular este mes."}>
-              {vig && (
-                <div style={{ overflowX: "auto" }}>
-                  <table className="liq-tabla">
-                    <thead><tr><th>Legajo</th><th>Sucursal</th><th>Haberes</th><th>Deducciones</th><th>Neto</th></tr></thead>
-                    <tbody>
-                      {filas.map((f) => (
-                        <tr key={f.emp.id} onClick={() => setLiquidacionEmployeeId(f.emp.id)} style={{ cursor: "pointer" }}>
-                          <td>{f.emp.apellido || "—"}, {f.emp.nombre || "—"}</td>
-                          <td>{f.emp.sucursal || "—"}</td>
-                          <td>{money(f.liq.totalHaberes)}</td>
-                          <td>{money(f.liq.totalDeducciones)}</td>
-                          <td><strong>{money(f.liq.neto)}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot><tr><td colSpan="2">Total</td><td>{money(tot("totalHaberes"))}</td><td>{money(tot("totalDeducciones"))}</td><td>{money(tot("neto"))}</td></tr></tfoot>
-                  </table>
+            <>
+              <div className="detail-header">
+                <div>
+                  <h2>Liquidaciones</h2>
+                  <div className="sub">{mesTxt} · {sucursalFiltro || "todas las sucursales"} · {nCerr} de {filas.length} cerradas</div>
                 </div>
-              )}
-            </SectionCard>
+                <div className="header-actions">
+                  <div className="month-nav">
+                    <button onClick={() => changeMonth(-1)} aria-label="Mes anterior"><IconChevron dir="left" /></button>
+                    <span className="label">{MESES[cursor.month]} {cursor.year}</span>
+                    <button onClick={() => changeMonth(1)} aria-label="Mes siguiente"><IconChevron dir="right" /></button>
+                  </div>
+                </div>
+              </div>
+              <SectionCard accent="var(--primary)" title="Resumen del mes" subtitle="Se calcula solo. Los meses cerrados muestran lo que se liquidó en su momento. Tocá un legajo para ver el detalle.">
+                {filas.length === 0 ? <p className="hint">No hay legajos activos.</p> : (
+                  <div style={{ overflowX: "auto" }}>
+                    <table className="liq-tabla">
+                      <thead><tr><th>Legajo</th><th>Sucursal</th><th>Haberes</th><th>Deducciones</th><th>Neto</th><th>Estado</th></tr></thead>
+                      <tbody>
+                        {filas.map((f) => (
+                          <tr key={f.emp.id} onClick={() => setLiquidacionEmployeeId(f.emp.id)} style={{ cursor: "pointer" }}>
+                            <td>{f.emp.apellido || "—"}, {f.emp.nombre || "—"}</td>
+                            <td>{f.emp.sucursal || "—"}</td>
+                            <td>{money(f.liq.totalHaberes)}</td>
+                            <td>{money(f.liq.totalDeducciones)}</td>
+                            <td><strong>{money(f.liq.neto)}</strong></td>
+                            <td>{f.liq.cerrada ? <span className="badge-cerrado">Cerrada</span> : <span className="badge-abierto">Abierta</span>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot><tr><td colSpan="2">Total</td><td>{money(tot("totalHaberes"))}</td><td>{money(tot("totalDeducciones"))}</td><td>{money(tot("neto"))}</td><td></td></tr></tfoot>
+                    </table>
+                  </div>
+                )}
+              </SectionCard>
+            </>
           );
         })()}
 
@@ -2365,13 +2401,15 @@ export default function LegajosApp({ onLogout }) {
                 <div className="sub">Liquidación — {MESES[cursor.month]} {cursor.year}</div>
               </div>
               <div className="header-actions">
-                <button className="btn-save" onClick={actualizarLiquidacion}>Actualizar liquidación</button>
+                {liquidacionVigente && liquidacionVigente.cerrada
+                  ? <button className="btn-secondary" onClick={reabrirMesIndividual}>Reabrir mes</button>
+                  : <button className="btn-save" onClick={cerrarMesIndividual}>Cerrar mes</button>}
               </div>
             </div>
 
             <SectionCard
               accent="var(--primary)" title="Liquidación mensual"
-              subtitle={`Se calcula a partir del valor hora, el calendario y las novedades del mes. Tocá "Actualizar liquidación" después de cualquier cambio.`}
+              subtitle={liquidacionVigente && liquidacionVigente.cerrada ? `Mes cerrado el ${liquidacionVigente.cerradoEn}: se muestra lo liquidado en su momento y no cambia.` : "Mes abierto: se calcula con el valor hora, el calendario y las novedades actuales. Cerrá el mes para congelar lo liquidado."}
               headerExtra={
                 <div className="month-nav">
                   <button onClick={() => changeMonth(-1)} aria-label="Mes anterior"><IconChevron dir="left" /></button>
@@ -2380,9 +2418,7 @@ export default function LegajosApp({ onLogout }) {
                 </div>
               }
             >
-              {!liquidacionVigente ? (
-                <p className="hint">Todavía no calculaste la liquidación de este mes para este legajo. Tocá "Actualizar liquidación" para generarla.</p>
-              ) : (
+              {!liquidacionVigente ? null : (
                 <>
                   <h3 style={{ fontSize: 14, marginBottom: 10 }}>Haberes</h3>
                   <div className="resumen-grid">
