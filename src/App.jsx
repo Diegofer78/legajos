@@ -1505,6 +1505,7 @@ export default function LegajosApp({ onLogout }) {
         .detail-header .sub { color: var(--ink-soft); font-size: 13px; margin-top: 4px; }
         .header-actions { display: flex; gap: 8px; }
         .back-link { display: none; background: none; border: none; color: var(--primary-dark); font-size: 13px; margin-bottom: 14px; padding: 0; }
+        .back-link.always { display: inline-block; }
         @media (max-width: 780px) { .back-link { display: inline-block; } .main { padding: 20px; } }
         @media (max-width: 780px) {
           .topbar { flex-wrap: wrap; gap: 0 12px; padding: 0 12px; position: static; }
@@ -1720,7 +1721,7 @@ export default function LegajosApp({ onLogout }) {
           <button className={"nav-tab" + (section === "novedades" ? " active" : "")} onClick={() => setSection("novedades")}>
             <IconNote /> Novedades
           </button>
-          <button className={"nav-tab" + (section === "liquidacion" ? " active" : "")} onClick={() => setSection("liquidacion")}>
+          <button className={"nav-tab" + (section === "liquidacion" ? " active" : "")} onClick={() => { setSection("liquidacion"); setLiquidacionEmployeeId(null); }}>
             <IconReceipt /> Liquidación
           </button>
           <button className={"nav-tab" + (section === "boletas" ? " active" : "")} onClick={() => setSection("boletas")}>
@@ -2393,7 +2394,7 @@ export default function LegajosApp({ onLogout }) {
 
         {section === "liquidacion" && liquidacionEmployee && (
           <>
-            <button className="back-link" onClick={() => setLiquidacionEmployeeId(null)}>← Volver a la lista</button>
+            <button className="back-link always" onClick={() => setLiquidacionEmployeeId(null)}>← Volver al resumen de liquidaciones</button>
 
             <div className="detail-header">
               <div>
