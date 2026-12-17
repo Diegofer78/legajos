@@ -1145,30 +1145,56 @@ export default function LegajosApp({ onLogout }) {
     abrirOdescargarHtml(html, `liquidacion-mensual-${key}.html`);
   };
 
-  const abrirPdfAguinaldo = () => {
-    if (!aguinaldoEmployee || !sacRef) return;
-    const emp = aguinaldoEmployee;
+  const grupoAguinaldo = () => empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
+  // Datos del aguinaldo de un legajo para el año/cuota elegidos (base manual o mejor remuneración)
+  const aguinaldoDe = (emp) => {
+    const sac = calcularSAC(emp, Number(aguinaldoYear), aguinaldoCuota);
+    const guardada = (emp.aguinaldoBase || {})[aguinaldoClave];
+    const base = guardada !== undefined && guardada !== "" ? Number(guardada) || 0 : sac.mejor;
+    return { emp, sac, base, importe: base * (sac.mesesTrabajados / 12) };
+  };
+  const filasAguinaldo = grupoAguinaldo().map(aguinaldoDe);
+  const totalAguinaldo = filasAguinaldo.reduce((t, f) => t + f.importe, 0);
+
+  const boletaAguinaldoHtml = ({ emp, sac, base, importe }) => {
     const year = Number(aguinaldoYear);
     const nombreCuota = aguinaldoCuota === 1 ? "SAC 1° cuota" : "SAC 2° cuota";
     const periodo = aguinaldoCuota === 1 ? "enero a junio" : "julio a diciembre";
     const nombre = escapeHtml(emp.nombre || emp.apellido ? `${emp.nombre || "—"} ${emp.apellido || "—"}` : "Legajo sin nombre");
     const meta = escapeHtml(`${emp.dni ? "DNI " + emp.dni : "Sin DNI"}${emp.area ? " · " + emp.area : ""}${emp.cargo ? " · " + emp.cargo : ""}`);
+    const proporcion = sac.mesesTrabajados / 6;
+    return `<div class="boleta">
+  <div class="head">
+    <h1>${nombreCuota} — ${nombre}</h1>
+    <div class="meta">${meta} · Período: ${periodo} de ${year}</div>
+  </div>
+  <table class="tabla">
+    <thead><tr><th>Concepto</th><th>Cantidad</th><th>Importe</th></tr></thead>
+    <tbody>
+      <tr><td>Base imponible</td><td class="num"></td><td class="num">${escapeHtml(money(base))}</td></tr>
+      <tr><td>Aguinaldo (50% de la base)</td><td class="num"></td><td class="num">${escapeHtml(money(base / 2))}</td></tr>
+      <tr><td>Proporción por meses trabajados</td><td class="num">${sac.mesesTrabajados} / 6</td><td class="num">× ${proporcion.toFixed(2).replace(".", ",")}</td></tr>
+    </tbody>
+  </table>
+  <div class="neto-box">
+    <div class="neto-linea"><span>Base imponible utilizada</span><strong>${escapeHtml(money(base))}</strong></div>
+    <div class="neto-linea"><span>Meses trabajados en el semestre</span><strong>${sac.mesesTrabajados} / 6</strong></div>
+    <div class="neto-linea"><span>Importe a liquidar</span><strong>${escapeHtml(money(importe))}</strong></div>
+  </div>
+</div>`;
+  };
 
-    const mitadBase = aguinaldoBaseEfectiva / 2;
-    const proporcion = sacRef.mesesTrabajados / 6;
-    const detalleFilas = `<tr><td>Base imponible</td><td class="num"></td><td class="num">${escapeHtml(money(aguinaldoBaseEfectiva))}</td></tr>
-      <tr><td>Aguinaldo (50% de la base)</td><td class="num"></td><td class="num">${escapeHtml(money(mitadBase))}</td></tr>
-      <tr><td>Proporción por meses trabajados</td><td class="num">${sacRef.mesesTrabajados} / 6</td><td class="num">× ${proporcion.toFixed(2).replace(".", ",")}</td></tr>`;
-
-    const html = `<!DOCTYPE html>
+  const documentoAguinaldoHtml = (titulo, cuerpo, porHoja) => `<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<title>Aguinaldo - ${nombre} - ${year}</title>
+<title>${escapeHtml(titulo)}</title>
 <style>
   @page { size: A4; margin: 15mm; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #21242a; padding: 0; margin: 0; font-size: 12px; }
+  .boleta { padding: 4mm 0 8mm; ${porHoja > 1 ? "height: 130mm; border-bottom: 1px dashed #b5b2a8; page-break-inside: avoid;" : ""} }
+  ${porHoja > 1 ? ".boleta:nth-of-type(2n) { border-bottom: none; page-break-after: always; }" : ""}
   .head { border-bottom: 1.5px solid #21242a; padding-bottom: 8px; margin-bottom: 16px; }
   .head h1 { font-size: 16px; margin: 0 0 2px; }
   .head .meta { font-size: 11px; color: #5c6167; }
@@ -1176,10 +1202,9 @@ export default function LegajosApp({ onLogout }) {
   .tabla th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .03em; color: #5c6167; padding: 4px 3px; border-bottom: 1px solid #dcd9d0; }
   .tabla td { padding: 4px 3px; font-size: 11.5px; border-bottom: 1px solid #eee; }
   .tabla td.num { text-align: right; }
-  .tabla tfoot td { font-weight: 700; border-top: 1px solid #21242a; border-bottom: none; padding-top: 6px; }
   .neto-box { margin-top: 10px; border: 1.5px solid #21242a; border-radius: 3px; padding: 10px 14px; }
   .neto-linea { display: flex; justify-content: space-between; font-size: 14px; }
-  .preview-bar { position: sticky; top: 0; background: #263a41; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; z-index: 10; margin: -15mm -15mm 15mm; }
+  .preview-bar { position: sticky; top: 0; background: #263a41; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; z-index: 10; margin: -15mm -15mm 8mm; }
   .preview-bar button { background: #fff; color: #263a41; border: none; border-radius: 3px; padding: 8px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
   @media print { .preview-bar { display: none; } }
 </style>
@@ -1189,23 +1214,22 @@ export default function LegajosApp({ onLogout }) {
     <span>Vista previa — revisá los datos antes de imprimir</span>
     <button onclick="window.print()">Imprimir / Guardar como PDF</button>
   </div>
-  <div class="head">
-    <h1>${nombreCuota} — ${nombre}</h1>
-    <div class="meta">${meta} · Período: ${periodo} de ${year}</div>
-  </div>
-  <table class="tabla">
-    <thead><tr><th>Concepto</th><th>Cantidad</th><th>Importe</th></tr></thead>
-    <tbody>${detalleFilas}</tbody>
-  </table>
-  <div class="neto-box">
-    <div class="neto-linea"><span>Base imponible utilizada</span><strong>${escapeHtml(money(aguinaldoBaseEfectiva))}</strong></div>
-    <div class="neto-linea"><span>Meses trabajados en el semestre</span><strong>${sacRef.mesesTrabajados} / 6</strong></div>
-    <div class="neto-linea"><span>Importe a liquidar</span><strong>${escapeHtml(money(aguinaldoImporte))}</strong></div>
-  </div>
+${cuerpo}
 </body>
 </html>`;
 
-    abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${emp.id}-${year}.html`);
+  const abrirPdfAguinaldo = () => {
+    if (!aguinaldoEmployee || !sacRef) return;
+    const d = aguinaldoDe(aguinaldoEmployee);
+    const html = documentoAguinaldoHtml(`Aguinaldo - ${aguinaldoEmployee.apellido || ""} ${aguinaldoEmployee.nombre || ""} - ${aguinaldoYear}`, boletaAguinaldoHtml(d), 1);
+    abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${aguinaldoEmployee.id}-${aguinaldoYear}.html`);
+  };
+
+  const abrirPdfAguinaldoMasivo = () => {
+    if (filasAguinaldo.length === 0) { flash("No hay legajos para imprimir"); return; }
+    const cuerpo = filasAguinaldo.map(boletaAguinaldoHtml).join("\n");
+    const html = documentoAguinaldoHtml(`Aguinaldo SAC ${aguinaldoCuota} - ${aguinaldoYear}`, cuerpo, 2);
+    abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${aguinaldoYear}-todos.html`);
   };
 
   const abrirPdfVacaciones = () => {
@@ -1724,7 +1748,7 @@ export default function LegajosApp({ onLogout }) {
           <button className={"nav-tab" + (section === "estadisticas" ? " active" : "")} onClick={() => setSection("estadisticas")}>
             <IconChart /> Estadísticas
           </button>
-          <button className={"nav-tab" + (section === "aguinaldo" ? " active" : "")} onClick={() => setSection("aguinaldo")}>
+          <button className={"nav-tab" + (section === "aguinaldo" ? " active" : "")} onClick={() => { setSection("aguinaldo"); setAguinaldoEmployeeId(null); }}>
             <IconGift /> Aguinaldo
           </button>
           <button className={"nav-tab" + (section === "vacaciones" ? " active" : "")} onClick={() => setSection("vacaciones")}>
@@ -2700,15 +2724,54 @@ export default function LegajosApp({ onLogout }) {
         )}
 
         {section === "aguinaldo" && !aguinaldoEmployee && (
-          <div className="empty-main">
-            <h2>Ningún legajo seleccionado</h2>
-            <p>Elegí un legajo de la lista para liquidar su aguinaldo (SAC).</p>
-          </div>
+          <>
+            <div className="detail-header">
+              <div>
+                <h2>Aguinaldo (SAC)</h2>
+                <div className="sub">{aguinaldoCuota === 1 ? "1° cuota (Ene-Jun)" : "2° cuota (Jul-Dic)"} {aguinaldoYear} · {sucursalFiltro || "todas las sucursales"}</div>
+              </div>
+              <div className="header-actions no-print">
+                <Field label="Año">
+                  <input type="number" value={aguinaldoYear} onChange={(e) => setAguinaldoYear(e.target.value)} style={{ width: 90 }} />
+                </Field>
+                <button className="btn-save" onClick={abrirPdfAguinaldoMasivo}>Imprimir todos</button>
+              </div>
+            </div>
+            <div className="week-tabs no-print" style={{ marginBottom: 18 }}>
+              <button className={"week-tab" + (aguinaldoCuota === 1 ? " active" : "")} onClick={() => setAguinaldoCuota(1)}>SAC 1° cuota (Ene-Jun)</button>
+              <button className={"week-tab" + (aguinaldoCuota === 2 ? " active" : "")} onClick={() => setAguinaldoCuota(2)}>SAC 2° cuota (Jul-Dic)</button>
+            </div>
+            <SectionCard accent="var(--primary)" title="Total a pagar" subtitle="Informativo: suma del importe a liquidar de los legajos de la lista. Tocá un legajo para ver o cambiar su base imponible.">
+              <div className="resumen-grid">
+                <div className="stat total"><div className="k">Total aguinaldo a pagar</div><div className="v">{money(totalAguinaldo)}</div></div>
+                <div className="stat"><div className="k">Legajos incluidos</div><div className="v">{filasAguinaldo.length}</div></div>
+              </div>
+              {filasAguinaldo.length > 0 && (
+                <div style={{ overflowX: "auto" }}>
+                  <table className="liq-tabla">
+                    <thead><tr><th>Legajo</th><th>Sucursal</th><th>Base imponible</th><th>Meses</th><th>Importe</th></tr></thead>
+                    <tbody>
+                      {filasAguinaldo.map((f) => (
+                        <tr key={f.emp.id} onClick={() => setAguinaldoEmployeeId(f.emp.id)} style={{ cursor: "pointer" }}>
+                          <td>{f.emp.apellido || "—"}, {f.emp.nombre || "—"}</td>
+                          <td>{f.emp.sucursal || "—"}</td>
+                          <td>{money(f.base)}</td>
+                          <td>{f.sac.mesesTrabajados} / 6</td>
+                          <td><strong>{money(f.importe)}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot><tr><td colSpan="4">Total</td><td>{money(totalAguinaldo)}</td></tr></tfoot>
+                  </table>
+                </div>
+              )}
+            </SectionCard>
+          </>
         )}
 
         {section === "aguinaldo" && aguinaldoEmployee && sacRef && (
           <>
-            <button className="back-link" onClick={() => setAguinaldoEmployeeId(null)}>← Volver a la lista</button>
+            <button className="back-link always" onClick={() => setAguinaldoEmployeeId(null)}>← Volver al resumen de aguinaldo</button>
 
             <div className="detail-header">
               <div>
