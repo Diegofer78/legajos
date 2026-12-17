@@ -1154,16 +1154,11 @@ export default function LegajosApp({ onLogout }) {
     const nombre = escapeHtml(emp.nombre || emp.apellido ? `${emp.nombre || "—"} ${emp.apellido || "—"}` : "Legajo sin nombre");
     const meta = escapeHtml(`${emp.dni ? "DNI " + emp.dni : "Sin DNI"}${emp.area ? " · " + emp.area : ""}${emp.cargo ? " · " + emp.cargo : ""}`);
 
-    const liq = sacRef.mejorLiq;
-    const filaConcepto = (label, cantidad, monto) => (!monto ? "" : `<tr><td>${label}</td><td class="num">${cantidad || ""}</td><td class="num">${escapeHtml(money(monto))}</td></tr>`);
-    const detalleFilas = liq ? [
-      filaConcepto("Básico", "", liq.basico),
-      filaConcepto("Presentismo", "", liq.presentismo),
-      filaConcepto("Adicionales", "", liq.totalAdicionales),
-      filaConcepto("Horas extra", `${liq.horasExtra} hs`, liq.montoExtra),
-      filaConcepto("Domingo trabajado", `${liq.domingosTrabajados} día(s)`, liq.montoDomingo),
-      filaConcepto("Feriado trabajado", `${liq.feriadosTrabajados} día(s)`, liq.montoFeriado),
-    ].join("") : `<tr><td colspan="3">Sin sueldos cargados en este semestre</td></tr>`;
+    const mitadBase = aguinaldoBaseEfectiva / 2;
+    const proporcion = sacRef.mesesTrabajados / 6;
+    const detalleFilas = `<tr><td>Base imponible</td><td class="num"></td><td class="num">${escapeHtml(money(aguinaldoBaseEfectiva))}</td></tr>
+      <tr><td>Aguinaldo (50% de la base)</td><td class="num"></td><td class="num">${escapeHtml(money(mitadBase))}</td></tr>
+      <tr><td>Proporción por meses trabajados</td><td class="num">${sacRef.mesesTrabajados} / 6</td><td class="num">× ${proporcion.toFixed(2).replace(".", ",")}</td></tr>`;
 
     const html = `<!DOCTYPE html>
 <html lang="es">
@@ -1196,12 +1191,11 @@ export default function LegajosApp({ onLogout }) {
   </div>
   <div class="head">
     <h1>${nombreCuota} — ${nombre}</h1>
-    <div class="meta">${meta} · Período: ${periodo} de ${year}${sacRef.mejorMes ? ` · Mejor sueldo: ${escapeHtml(sacRef.mejorMes)}` : ""}</div>
+    <div class="meta">${meta} · Período: ${periodo} de ${year}</div>
   </div>
   <table class="tabla">
-    <thead><tr><th>Concepto (mejor sueldo del semestre)</th><th>Cantidad</th><th>Importe</th></tr></thead>
+    <thead><tr><th>Concepto</th><th>Cantidad</th><th>Importe</th></tr></thead>
     <tbody>${detalleFilas}</tbody>
-    <tfoot><tr><td>Mejor remuneración del semestre (referencia)</td><td></td><td class="num">${escapeHtml(money(sacRef.mejor))}</td></tr></tfoot>
   </table>
   <div class="neto-box">
     <div class="neto-linea"><span>Base imponible utilizada</span><strong>${escapeHtml(money(aguinaldoBaseEfectiva))}</strong></div>
