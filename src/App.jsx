@@ -521,6 +521,7 @@ export default function LegajosApp({ onLogout }) {
   const [aguinaldoEmployeeId, setAguinaldoEmployeeId] = useState(null);
   const [aguinaldoYear, setAguinaldoYear] = useState(new Date().getFullYear());
   const [aguinaldoCuota, setAguinaldoCuota] = useState(1);
+  const [seleccionAguinaldo, setSeleccionAguinaldo] = useState({}); // { [empId]: boolean } — no presente = seleccionado
   const [vacacionesEmployeeId, setVacacionesEmployeeId] = useState(null);
   const [vacacionesYear, setVacacionesYear] = useState(new Date().getFullYear());
   const [sectorFiltro, setSectorFiltro] = useState("");
@@ -1155,6 +1156,12 @@ export default function LegajosApp({ onLogout }) {
   };
   const filasAguinaldo = grupoAguinaldo().map(aguinaldoDe);
   const totalAguinaldo = filasAguinaldo.reduce((t, f) => t + f.importe, 0);
+  const aguinaldoMarcado = (id) => seleccionAguinaldo[id] !== false;
+  const filasAguinaldoSel = filasAguinaldo.filter((f) => aguinaldoMarcado(f.emp.id));
+  const todosAguinaldo = filasAguinaldo.length > 0 && filasAguinaldoSel.length === filasAguinaldo.length;
+  const toggleAguinaldo = (id) => setSeleccionAguinaldo((s) => ({ ...s, [id]: s[id] === false }));
+  const toggleTodosAguinaldo = () =>
+    setSeleccionAguinaldo((s) => ({ ...s, ...Object.fromEntries(filasAguinaldo.map((f) => [f.emp.id, !todosAguinaldo])) }));
 
   const boletaAguinaldoHtml = ({ emp, sac, base, importe }) => {
     const year = Number(aguinaldoYear);
@@ -1181,10 +1188,15 @@ export default function LegajosApp({ onLogout }) {
     <div class="neto-linea"><span>Meses trabajados en el semestre</span><strong>${sac.mesesTrabajados} / 6</strong></div>
     <div class="neto-linea"><span>Importe a liquidar</span><strong>${escapeHtml(money(importe))}</strong></div>
   </div>
+  <div class="firmas">
+    <div>Firma</div>
+    <div>Aclaración</div>
+    <div>DNI</div>
+  </div>
 </div>`;
   };
 
-  const documentoAguinaldoHtml = (titulo, cuerpo, porHoja) => `<!DOCTYPE html>
+  const documentoAguinaldoHtml = (titulo, cuerpo) => `<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
@@ -1193,8 +1205,10 @@ export default function LegajosApp({ onLogout }) {
   @page { size: A4; margin: 15mm; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #21242a; padding: 0; margin: 0; font-size: 12px; }
-  .boleta { padding: 4mm 0 8mm; ${porHoja > 1 ? "height: 130mm; border-bottom: 1px dashed #b5b2a8; page-break-inside: avoid;" : ""} }
-  ${porHoja > 1 ? ".boleta:nth-of-type(2n) { border-bottom: none; page-break-after: always; }" : ""}
+  .boleta { height: 265mm; display: flex; flex-direction: column; break-after: page; page-break-after: always; break-inside: avoid; }
+  .boleta:last-of-type { break-after: auto; page-break-after: auto; }
+  .firmas { margin-top: auto; display: flex; gap: 10mm; padding-bottom: 6mm; }
+  .firmas div { flex: 1; border-top: 1px solid #21242a; padding-top: 6px; text-align: center; font-size: 12px; }
   .head { border-bottom: 1.5px solid #21242a; padding-bottom: 8px; margin-bottom: 16px; }
   .head h1 { font-size: 16px; margin: 0 0 2px; }
   .head .meta { font-size: 11px; color: #5c6167; }
@@ -1204,8 +1218,12 @@ export default function LegajosApp({ onLogout }) {
   .tabla td.num { text-align: right; }
   .neto-box { margin-top: 10px; border: 1.5px solid #21242a; border-radius: 3px; padding: 10px 14px; }
   .neto-linea { display: flex; justify-content: space-between; font-size: 14px; }
-  .preview-bar { position: sticky; top: 0; background: #263a41; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; z-index: 10; margin: -15mm -15mm 8mm; }
+  .preview-bar { position: sticky; top: 0; background: #263a41; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 12.5px; z-index: 10; }
   .preview-bar button { background: #fff; color: #263a41; border: none; border-radius: 3px; padding: 8px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  @media screen {
+    body { background: #8b8f94; }
+    .boleta { width: 210mm; height: 297mm; padding: 15mm; margin: 8mm auto; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+  }
   @media print { .preview-bar { display: none; } }
 </style>
 </head>
@@ -1221,15 +1239,15 @@ ${cuerpo}
   const abrirPdfAguinaldo = () => {
     if (!aguinaldoEmployee || !sacRef) return;
     const d = aguinaldoDe(aguinaldoEmployee);
-    const html = documentoAguinaldoHtml(`Aguinaldo - ${aguinaldoEmployee.apellido || ""} ${aguinaldoEmployee.nombre || ""} - ${aguinaldoYear}`, boletaAguinaldoHtml(d), 1);
+    const html = documentoAguinaldoHtml(`Aguinaldo - ${aguinaldoEmployee.apellido || ""} ${aguinaldoEmployee.nombre || ""} - ${aguinaldoYear}`, boletaAguinaldoHtml(d));
     abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${aguinaldoEmployee.id}-${aguinaldoYear}.html`);
   };
 
   const abrirPdfAguinaldoMasivo = () => {
-    if (filasAguinaldo.length === 0) { flash("No hay legajos para imprimir"); return; }
-    const cuerpo = filasAguinaldo.map(boletaAguinaldoHtml).join("\n");
-    const html = documentoAguinaldoHtml(`Aguinaldo SAC ${aguinaldoCuota} - ${aguinaldoYear}`, cuerpo, 2);
-    abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${aguinaldoYear}-todos.html`);
+    if (filasAguinaldoSel.length === 0) { flash("Seleccioná al menos un legajo para imprimir"); return; }
+    const cuerpo = filasAguinaldoSel.map(boletaAguinaldoHtml).join("\n");
+    const html = documentoAguinaldoHtml(`Aguinaldo SAC ${aguinaldoCuota} - ${aguinaldoYear}`, cuerpo);
+    abrirOdescargarHtml(html, `aguinaldo-sac${aguinaldoCuota}-${aguinaldoYear}.html`);
   };
 
   const abrirPdfVacaciones = () => {
@@ -1586,6 +1604,7 @@ ${cuerpo}
         .liq-tabla th, .liq-tabla td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
         .liq-tabla th:first-child, .liq-tabla td:first-child, .liq-tabla th:nth-child(2), .liq-tabla td:nth-child(2) { text-align: left; }
         .liq-tabla tbody tr:hover { background: #eae8e2; }
+        .liq-tabla.aguinaldo-tabla th:nth-child(3), .liq-tabla.aguinaldo-tabla tbody td:nth-child(3) { text-align: left; }
         .liq-tabla tfoot td { font-weight: 700; border-top: 2px solid var(--ink); border-bottom: none; }
         .vig-bar { display: flex; gap: 16px; align-items: flex-end; background: #e7ede9; border-radius: 3px; padding: 10px 14px; margin-bottom: 16px; flex-wrap: wrap; }
         .vig-bar .hint { flex: 1 1 280px; margin: 0; }
@@ -2734,7 +2753,7 @@ ${cuerpo}
                 <Field label="Año">
                   <input type="number" value={aguinaldoYear} onChange={(e) => setAguinaldoYear(e.target.value)} style={{ width: 90 }} />
                 </Field>
-                <button className="btn-save" onClick={abrirPdfAguinaldoMasivo}>Imprimir todos</button>
+                <button className="btn-save" onClick={abrirPdfAguinaldoMasivo}>Imprimir seleccionados ({filasAguinaldoSel.length})</button>
               </div>
             </div>
             <div className="week-tabs no-print" style={{ marginBottom: 18 }}>
@@ -2744,15 +2763,16 @@ ${cuerpo}
             <SectionCard accent="var(--primary)" title="Total a pagar" subtitle="Informativo: suma del importe a liquidar de los legajos de la lista. Tocá un legajo para ver o cambiar su base imponible.">
               <div className="resumen-grid">
                 <div className="stat total"><div className="k">Total aguinaldo a pagar</div><div className="v">{money(totalAguinaldo)}</div></div>
-                <div className="stat"><div className="k">Legajos incluidos</div><div className="v">{filasAguinaldo.length}</div></div>
+                <div className="stat"><div className="k">Seleccionados para imprimir</div><div className="v">{filasAguinaldoSel.length} de {filasAguinaldo.length}</div></div>
               </div>
               {filasAguinaldo.length > 0 && (
                 <div style={{ overflowX: "auto" }}>
-                  <table className="liq-tabla">
-                    <thead><tr><th>Legajo</th><th>Sucursal</th><th>Base imponible</th><th>Meses</th><th>Importe</th></tr></thead>
+                  <table className="liq-tabla aguinaldo-tabla">
+                    <thead><tr><th className="no-print"><input type="checkbox" aria-label="Seleccionar todos" checked={todosAguinaldo} onChange={toggleTodosAguinaldo} /></th><th>Legajo</th><th>Sucursal</th><th>Base imponible</th><th>Meses</th><th>Importe</th></tr></thead>
                     <tbody>
                       {filasAguinaldo.map((f) => (
                         <tr key={f.emp.id} onClick={() => setAguinaldoEmployeeId(f.emp.id)} style={{ cursor: "pointer" }}>
+                          <td className="no-print" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="Imprimir este legajo" checked={aguinaldoMarcado(f.emp.id)} onChange={() => toggleAguinaldo(f.emp.id)} /></td>
                           <td>{f.emp.apellido || "—"}, {f.emp.nombre || "—"}</td>
                           <td>{f.emp.sucursal || "—"}</td>
                           <td>{money(f.base)}</td>
@@ -2761,7 +2781,7 @@ ${cuerpo}
                         </tr>
                       ))}
                     </tbody>
-                    <tfoot><tr><td colSpan="4">Total</td><td>{money(totalAguinaldo)}</td></tr></tfoot>
+                    <tfoot><tr><td className="no-print"></td><td colSpan="4">Total</td><td>{money(totalAguinaldo)}</td></tr></tfoot>
                   </table>
                 </div>
               )}
