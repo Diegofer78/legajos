@@ -1208,6 +1208,11 @@ export default function LegajosApp({ onLogout }) {
           ${detalleBloque("Adelantos", "Importe", filasAdelantos, liq.totalAdelantos)}
           ${detalleBloque("Mercadería", "Importe", filasMerc, liq.totalMercaderia)}
         </div>
+        <div class="firmas">
+          <div>Firma</div>
+          <div>Aclaración</div>
+          <div>DNI</div>
+        </div>
       </div>`;
     }).join("");
 
@@ -1220,7 +1225,14 @@ export default function LegajosApp({ onLogout }) {
   @page { size: A4; margin: 0; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #21242a; padding: 0; margin: 0; font-size: 10px; }
-  .recibo { min-height: 146mm; padding: 7mm 10mm; display: flex; flex-direction: column; page-break-inside: avoid; break-inside: avoid; border-bottom: 1px dashed #999; }
+  .recibo { min-height: 296mm; padding: 12mm 12mm 16mm; display: flex; flex-direction: column; break-after: page; page-break-after: always; }
+  .recibo:last-of-type { break-after: auto; page-break-after: auto; }
+  .firmas { margin-top: auto; padding-top: 16mm; display: flex; gap: 10mm; break-inside: avoid; page-break-inside: avoid; }
+  .firmas div { flex: 1; border-top: 1px solid #21242a; padding-top: 6px; text-align: center; font-size: 12px; }
+  @media screen {
+    body { background: #8b8f94; }
+    .recibo { width: 210mm; margin: 8mm auto; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+  }
   .recibo-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1.5px solid #21242a; padding-bottom: 5px; margin-bottom: 7px; }
   .recibo-nombre { font-size: 14px; font-weight: 700; }
   .recibo-meta { font-size: 9.5px; color: #5c6167; margin-top: 2px; }
