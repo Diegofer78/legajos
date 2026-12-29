@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { exportarRespaldo, importarRespaldo } from "./backup";
+import Periodos from "./Periodos";
 
 // ---------- helpers ----------
+
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 const MESES = [
@@ -76,17 +78,71 @@ function horasEsperadasDia(emp, year, month, day) {
 }
 
 // Si el mes está cerrado devuelve la liquidación guardada; con live=true calcula siempre desde los datos actuales.
-function computeLiquidacionCompleta(emp, key, live = false) {
+// ---------- períodos ----------
+// Desde INICIO_PERIODOS los valores de cada mes se cargan en "Períodos" (emp.periodos[mes]).
+// Los meses anteriores quedaron cerrados; emp.valoresHistoricos conserva los valores que tenían.
+const INICIO_PERIODOS = "2026-12";
+const CAMPOS_VALOR = ["valorHora", "recargoSemana", "recargoSabado", "recargoDomingo", "recargoFeriado"];
+function valoresDelPeriodo(emp, key) {
+  if (key < INICIO_PERIODOS) return null;
+  const k = Object.keys(emp.periodos || {}).filter((x) => x <= key).sort().pop();
+  return k ? emp.periodos[k] : null;
+}
+function aplicarValores(emp, key) {
+  const v = key < INICIO_PERIODOS ? emp.valoresHistoricos : valoresDelPeriodo(emp, key);
+  if (!v) return { emp, mes: mesEfectivo(emp, key) };
+  const e = { ...emp };
+  CAMPOS_VALOR.forEach((c) => { e[c] = v[c]; });
+  const mes = mesEfectivo(emp, key);
+  if (key < INICIO_PERIODOS) return { emp: e, mes };
+  return { emp: e, mes: { ...mes, presentismo: v.presentismo, noRemunerativo: v.noRemunerativo, adicionales: v.adicionales || [] } };
+}
+// Valores que rigen un mes, en el formato en que se cargan en la apertura.
+function valoresDe(empOriginal, key) {
+  const { emp, mes } = aplicarValores(empOriginal, key);
+  const v = {
+    presentismo: mes.presentismo ?? "",
+    noRemunerativo: mes.noRemunerativo ?? "",
+    adicionales: (mes.adicionales || []).map((x) => ({ ...x })),
+  };
+  CAMPOS_VALOR.forEach((c) => { v[c] = emp[c] ?? ""; });
+  return v;
+}
+// Primera puesta en marcha: diciembre 2026 toma los valores cargados y lo anterior queda cerrado.
+function iniciarPeriodos(lista, hoy) {
+  return lista.map((emp) => {
+    const lc = { ...(emp.liquidacionesCerradas || {}) };
+    const conDatos = [emp.calendario, emp.novedades, emp.pagosSemanales].flatMap((o) => Object.keys(o || {}));
+    let k = [`${INICIO_PERIODOS.slice(0, 4)}-01`, ...conDatos].sort()[0];
+    while (k < INICIO_PERIODOS) {
+      const { year, month } = keyParts(k);
+      const ingresoPosterior = emp.fechaIngreso && emp.fechaIngreso.slice(0, 7) > k;
+      if (!lc[k] && !ingresoPosterior) lc[k] = { cerradoEn: hoy, liq: computeLiquidacionCompleta(emp, k, true) };
+      const sig = shiftMonth(year, month, 1);
+      k = monthKey(sig.year, sig.month);
+    }
+    const historicos = {};
+    CAMPOS_VALOR.forEach((c) => { historicos[c] = emp[c]; });
+    return {
+      ...emp,
+      liquidacionesCerradas: lc,
+      valoresHistoricos: emp.valoresHistoricos || historicos,
+      periodos: { [INICIO_PERIODOS]: valoresDe(emp, INICIO_PERIODOS), ...(emp.periodos || {}) },
+    };
+  });
+}
+
+function computeLiquidacionCompleta(empOriginal, key, live = false) {
   if (!live) {
-    const cerrada = (emp.liquidacionesCerradas || {})[key];
+    const cerrada = (empOriginal.liquidacionesCerradas || {})[key];
     if (cerrada && cerrada.liq) return { ...cerrada.liq, cerrada: true, cerradoEn: cerrada.cerradoEn };
   }
   const { year, month } = keyParts(key);
+  const { emp, mes } = aplicarValores(empOriginal, key);
   const valorHora = Number(emp.valorHora) || 0;
   const jornada = Number(emp.jornadaNormal) || 0;
   const basico = valorHora * jornada * 30;
 
-  const mes = mesEfectivo(emp, key);
   const presentismo = Number(mes.presentismo) || 0;
   const noRemunerativo = Number(mes.noRemunerativo) || 0;
   const totalAdicionales = (mes.adicionales || []).reduce((s, a) => s + (Number(a.monto) || 0), 0);
@@ -535,6 +591,8 @@ export default function LegajosApp({ onLogout }) {
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
   });
 
+  const [periodos, setPeriodos] = useState(null);
+
   const statusTimer = useRef(null);
   const flash = (msg) => {
     setStatus(msg);
@@ -544,10 +602,30 @@ export default function LegajosApp({ onLogout }) {
 
   useEffect(() => {
     (async () => {
+      const noExiste = (e) => String((e && e.message) || "").startsWith("not found");
+      let lista = [];
+      let listaOk = true;
       try {
         const res = await window.storage.get("empleados");
-        if (res && res.value) setEmpleados(JSON.parse(res.value));
-      } catch (e) {}
+        if (res && res.value) lista = JSON.parse(res.value);
+      } catch (e) { listaOk = noExiste(e); }
+      try {
+        const res = await window.storage.get("periodos");
+        setPeriodos(JSON.parse(res.value));
+      } catch (e) {
+        if (listaOk && noExiste(e)) {
+          const hoy = new Date().toISOString().slice(0, 10);
+          const nueva = iniciarPeriodos(lista, hoy);
+          const inicial = { [INICIO_PERIODOS]: { estado: "abierto", abiertoEn: hoy } };
+          try {
+            await window.storage.set("empleados", JSON.stringify(nueva));
+            await window.storage.set("periodos", JSON.stringify(inicial));
+            lista = nueva;
+            setPeriodos(inicial);
+          } catch (e2) { flash("No se pudo iniciar los períodos; recargá la página"); }
+        }
+      }
+      setEmpleados(lista);
       try {
         const res2 = await window.storage.get("sucursales");
         if (res2 && res2.value) setSucursales(JSON.parse(res2.value));
@@ -697,6 +775,20 @@ export default function LegajosApp({ onLogout }) {
   const key = monthKey(cursor.year, cursor.month);
   const changeMonth = (delta) => setCursor((c) => shiftMonth(c.year, c.month, delta));
 
+  const mesCerrado = (k) => k < INICIO_PERIODOS || ((periodos || {})[k] || {}).estado === "cerrado";
+  const mesSinAbrir = (k) => k >= INICIO_PERIODOS && !["abierto", "cerrado"].includes(((periodos || {})[k] || {}).estado);
+  const bloqueado = () => {
+    if (!mesCerrado(key)) return false;
+    flash("Mes cerrado: no se puede modificar");
+    return true;
+  };
+  const avisoPeriodo = (emp) => {
+    if (mesCerrado(key)) return <div className="cierre-aviso">Este mes está cerrado: no se puede modificar.</div>;
+    if (mesSinAbrir(key)) return <div className="cierre-aviso">El período todavía no está abierto: los importes son provisorios. Abrilo en Períodos.</div>;
+    if (emp && (emp.liquidacionesCerradas || {})[key]) return <div className="cierre-aviso">La liquidación de este legajo ya está cerrada para este mes: los cambios no la modifican.</div>;
+    return null;
+  };
+
   // ---- conceptos fijos (en el legajo) ----
   const cfActual = selected ? cfBase(selected, cfDesde) : null;
   const patchCF = (patch) => {
@@ -720,7 +812,7 @@ export default function LegajosApp({ onLogout }) {
   const novedadesEmployee = empleados.find((e) => e.id === novedadesEmployeeId && e.activo !== false) || null;
   const mesNov = novedadesEmployee ? ((novedadesEmployee.novedades || {})[key] || emptyMes(novedadesEmployee)) : null;
   const patchMesNov = (patch) => {
-    if (!novedadesEmployee) return;
+    if (!novedadesEmployee || bloqueado()) return;
     const nov = novedadesEmployee.novedades || {};
     patchEmployee(novedadesEmployee.id, { novedades: { ...nov, [key]: { ...mesNov, ...patch } } });
   };
@@ -739,7 +831,7 @@ export default function LegajosApp({ onLogout }) {
   const totalDiasMes = daysInMonth(cursor.year, cursor.month);
 
   const updateDiaCalendario = (day, patch) => {
-    if (!calendarEmployee) return;
+    if (!calendarEmployee || bloqueado()) return;
     const cal = calendarEmployee.calendario || {};
     const dias = { ...(cal[key] || {}) };
     dias[String(day)] = { ...(dias[String(day)] || { horas: "", falta: false, feriado: false }), ...patch };
@@ -747,7 +839,7 @@ export default function LegajosApp({ onLogout }) {
   };
 
   const cargarHorasEsperadas = () => {
-    if (!calendarEmployee) return;
+    if (!calendarEmployee || bloqueado()) return;
     const hacerCarga = () => {
       const cal = calendarEmployee.calendario || {};
       const dias = {};
@@ -765,6 +857,7 @@ export default function LegajosApp({ onLogout }) {
   };
 
   const cargarHorasMasivo = () => {
+    if (bloqueado()) return;
     const grupo = empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
     if (grupo.length === 0) { flash("No hay legajos para cargar"); return; }
     const ambito = sucursalFiltro ? `la sucursal ${sucursalFiltro}` : "todas las sucursales";
@@ -823,43 +916,66 @@ export default function LegajosApp({ onLogout }) {
 
   // La liquidación se calcula sola al abrir el legajo; si el mes está cerrado se muestra la guardada.
   const liquidacionVigente = liquidacionEmployee ? computeLiquidacionCompleta(liquidacionEmployee, key) : null;
-  const grupoLiq = empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
-  const ambitoLiq = sucursalFiltro ? `la sucursal ${sucursalFiltro}` : "todas las sucursales";
-  const mesTxt = `${MESES[cursor.month]} ${cursor.year}`;
-
-  const aplicarCierre = async (grupo, cerrar) => {
-    const ids = new Set(grupo.map((e) => e.id));
-    const next = empleados.map((emp) => {
-      if (!ids.has(emp.id)) return emp;
-      const lc = { ...(emp.liquidacionesCerradas || {}) };
-      if (cerrar) {
-        if (lc[key]) return emp;
-        lc[key] = { cerradoEn: new Date().toISOString().slice(0, 10), liq: computeLiquidacionCompleta(emp, key, true) };
-      } else {
-        delete lc[key];
+  const guardarPeriodo = async (k, filas, tipo) => {
+    try {
+      if (tipo === "borrador") {
+        const next = { ...periodos, [k]: { estado: "borrador", borrador: filas } };
+        await window.storage.set("periodos", JSON.stringify(next));
+        setPeriodos(next);
+        flash("Borrador guardado");
+        return true;
       }
-      return { ...emp, liquidacionesCerradas: lc };
+      const lista = empleados.map((emp) => {
+        const v = filas[emp.id];
+        if (!v) return emp;
+        const cf = { desde: k, presentismo: v.presentismo, noRemunerativo: v.noRemunerativo, adicionales: v.adicionales, embargos: cfBase(emp, k).embargos };
+        const vigencias = [...(emp.conceptosFijos || []).filter((c) => c.desde !== k), cf].sort((a, b) => a.desde.localeCompare(b.desde));
+        const actual = {};
+        CAMPOS_VALOR.forEach((c) => { actual[c] = v[c]; });
+        return { ...emp, ...actual, presentismoBase: v.presentismo, conceptosFijos: vigencias, periodos: { ...(emp.periodos || {}), [k]: v } };
+      });
+      await window.storage.set("empleados", JSON.stringify(lista));
+      setEmpleados(lista);
+      if (tipo === "apertura") {
+        const next = { ...periodos, [k]: { estado: "abierto", abiertoEn: new Date().toISOString().slice(0, 10) } };
+        await window.storage.set("periodos", JSON.stringify(next));
+        setPeriodos(next);
+      }
+      flash("Guardado");
+      return true;
+    } catch (e) {
+      flash("Error al guardar");
+      return false;
+    }
+  };
+
+  const cerrarPeriodo = async (k) => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const lista = empleados.map((emp) => {
+      const lc = { ...(emp.liquidacionesCerradas || {}) };
+      if (!lc[k]) lc[k] = { cerradoEn: hoy, liq: computeLiquidacionCompleta(emp, k, true) };
+      return { ...emp, liquidacionesCerradas: lc, periodos: { ...(emp.periodos || {}), [k]: valoresDe(emp, k) } };
     });
-    setEmpleados(next);
-    await persistList(next);
-    flash(cerrar ? `Mes ${mesTxt} cerrado` : `Mes ${mesTxt} reabierto`);
+    const next = { ...periodos, [k]: { ...periodos[k], estado: "cerrado", cerradoEn: hoy } };
+    try {
+      await window.storage.set("empleados", JSON.stringify(lista));
+      await window.storage.set("periodos", JSON.stringify(next));
+      setEmpleados(lista);
+      setPeriodos(next);
+      flash("Mes cerrado");
+    } catch (e) {
+      flash("Error al guardar: el mes no se cerró");
+    }
   };
-  const cerrarMesGrupo = () => {
-    if (grupoLiq.length === 0) { flash("No hay legajos"); return; }
-    askConfirm(`Se va a cerrar la liquidación de ${mesTxt} para ${grupoLiq.length} legajo(s) de ${ambitoLiq}. Quedará guardada tal como está hoy y no cambiará aunque modifiques básico, calendario o novedades. Podés reabrirla después. ¿Continuar?`, () => aplicarCierre(grupoLiq, true));
-  };
-  const reabrirMesGrupo = () => {
-    if (grupoLiq.length === 0) { flash("No hay legajos"); return; }
-    askConfirm(`Se va a reabrir ${mesTxt} para ${grupoLiq.length} legajo(s) de ${ambitoLiq}. Volverán a calcularse con los datos actuales. ¿Continuar?`, () => aplicarCierre(grupoLiq, false));
-  };
-  const cerrarMesIndividual = () => liquidacionEmployee && askConfirm(`Se va a cerrar la liquidación de ${mesTxt} de este legajo y quedará guardada tal como está hoy. ¿Continuar?`, () => aplicarCierre([liquidacionEmployee], true));
-  const reabrirMesIndividual = () => liquidacionEmployee && askConfirm(`Se va a reabrir ${mesTxt} de este legajo. Volverá a calcularse con los datos actuales. ¿Continuar?`, () => aplicarCierre([liquidacionEmployee], false));
+
+  const grupoLiq = empleados.filter((e) => e.activo !== false && (!sucursalFiltro || e.sucursal === sucursalFiltro));
+  const mesTxt = `${MESES[cursor.month]} ${cursor.year}`;
 
   // ---- boletas semanales (pago en cuenta corriente, 4 pagos por mes) ----
   const getPagos = (emp) => (emp.pagosSemanales || {})[key] || emptyPagos();
   const patchPagos = (empId, patch) => {
     const emp = empleados.find((e) => e.id === empId);
-    if (!emp) return;
+    if (!emp || bloqueado()) return;
     const pagos = emp.pagosSemanales || {};
     const base = pagos[key] || emptyPagos();
     patchEmployee(empId, { pagosSemanales: { ...pagos, [key]: { ...base, ...patch } } });
@@ -1492,7 +1608,7 @@ ${cuerpo}
         @media (max-width: 780px) {
           .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "side" "main"; }
           .sidebar { display: ${(section === "legajos" && selectedId) || (section === "calendario" && calendarEmployeeId) || (section === "novedades" && novedadesEmployeeId) || (section === "liquidacion" && liquidacionEmployeeId) || (section === "aguinaldo" && aguinaldoEmployeeId) || (section === "vacaciones" && vacacionesEmployeeId) ? "none" : "flex"}; }
-          .main { display: ${(section === "legajos" && selectedId) || (section === "calendario" && calendarEmployeeId) || (section === "novedades" && novedadesEmployeeId) || (section === "liquidacion" && liquidacionEmployeeId) || (section === "aguinaldo" && aguinaldoEmployeeId) || (section === "vacaciones" && vacacionesEmployeeId) || section === "boletas" || section === "estadisticas" ? "block" : "none"}; }
+          .main { display: ${(section === "legajos" && selectedId) || (section === "calendario" && calendarEmployeeId) || (section === "novedades" && novedadesEmployeeId) || (section === "liquidacion" && liquidacionEmployeeId) || (section === "aguinaldo" && aguinaldoEmployeeId) || (section === "vacaciones" && vacacionesEmployeeId) || section === "boletas" || section === "estadisticas" || section === "periodos" ? "block" : "none"}; }
         }
         h1, h2, h3 { font-family: 'Spectral', serif; margin: 0; font-weight: 600; }
         button { font-family: inherit; cursor: pointer; }
@@ -1604,6 +1720,14 @@ ${cuerpo}
         .liq-tabla th, .liq-tabla td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
         .liq-tabla th:first-child, .liq-tabla td:first-child, .liq-tabla th:nth-child(2), .liq-tabla td:nth-child(2) { text-align: left; }
         .liq-tabla tbody tr:hover { background: #eae8e2; }
+        .per-tabla { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); }
+        .per-tabla th, .per-tabla td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+        .per-ref { display: block; margin-top: 4px; font-size: 11.5px; color: var(--ink-soft); }
+        .per-adicional { display: flex; gap: 4px; margin-bottom: 4px; }
+        .per-recargos { display: grid; grid-template-columns: repeat(2, 64px); gap: 4px; }
+        .per-recargos label { font-size: 11px; color: var(--ink-soft); }
+        .per-recargos input { width: 64px; display: block; }
+        .per-bloque { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #e4eaec; border-radius: 4px; padding: 12px 14px; margin-bottom: 14px; }
         .liq-tabla.aguinaldo-tabla th:nth-child(3), .liq-tabla.aguinaldo-tabla tbody td:nth-child(3) { text-align: left; }
         .liq-tabla tfoot td { font-weight: 700; border-top: 2px solid var(--ink); border-bottom: none; }
         .vig-bar { display: flex; gap: 16px; align-items: flex-end; background: #e7ede9; border-radius: 3px; padding: 10px 14px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -1749,6 +1873,9 @@ ${cuerpo}
           <h1>Personal</h1>
         </div>
         <div className="nav-tabs">
+          <button className={"nav-tab" + (section === "periodos" ? " active" : "")} onClick={() => setSection("periodos")}>
+            <IconCalendar /> Períodos
+          </button>
           <button className={"nav-tab" + (section === "legajos" ? " active" : "")} onClick={() => setSection("legajos")}>
             <IconUsers /> Legajos
           </button>
@@ -1832,8 +1959,6 @@ ${cuerpo}
               <option value="">Todas las sucursales</option>
               {sucursales.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
-            <button className="btn-save" onClick={cerrarMesGrupo}>Cerrar mes{sucursalFiltro ? " (sucursal)" : " (todos)"}</button>
-            <button className="btn-secondary" onClick={reabrirMesGrupo}>Reabrir mes{sucursalFiltro ? " (sucursal)" : " (todos)"}</button>
           </div>
         )}
         {section === "aguinaldo" && (
@@ -1858,6 +1983,11 @@ ${cuerpo}
             </select>
           </div>
         )}
+        {section === "periodos" && (
+          <div className="sidebar-tools">
+            <p className="hint">Apertura y cierre de cada mes, para todos los legajos activos.</p>
+          </div>
+        )}
         {section === "boletas" && (
           <div className="sidebar-tools">
             <p className="hint">Esta sección muestra una tabla con todos los legajos, no hace falta elegir uno.</p>
@@ -1876,7 +2006,7 @@ ${cuerpo}
             </select>
           </div>
         )}
-        {section !== "boletas" && section !== "estadisticas" && (
+        {section !== "boletas" && section !== "estadisticas" && section !== "periodos" && (
         <div className="emp-list">
           {!loaded && <div className="empty-list">Cargando…</div>}
           {loaded && filtered.length === 0 && (
@@ -2043,7 +2173,7 @@ ${cuerpo}
             {tab === "remuneracion" && (
               <>
                 <SectionCard accent="var(--primary)" title="Remuneración base" subtitle="Valor hora y presentismo sugerido.">
-                  {editMode ? (
+                  {editMode && !selected.periodos ? (
                     <div className="field-grid">
                       <Field label="Valor hora (ARS)"><input type="number" min="0" step="0.01" value={selected.valorHora} onChange={(e) => patchEmployee(selected.id, { valorHora: e.target.value })} /></Field>
                       <Field label="Presentismo sugerido (ARS)"><input type="number" min="0" step="0.01" value={selected.presentismoBase} onChange={(e) => patchEmployee(selected.id, { presentismoBase: e.target.value })} /></Field>
@@ -2057,7 +2187,7 @@ ${cuerpo}
                   <p className="hint">El presentismo sugerido se precarga cada mes en "Novedades del mes" y podés ajustarlo ahí si corresponde.</p>
                 </SectionCard>
                 <SectionCard accent="var(--primary)" title="Recargos" subtitle="Porcentaje que se suma al valor hora en cada situación.">
-                  {editMode ? (
+                  {editMode && !selected.periodos ? (
                     <div className="field-grid four">
                       <Field label="Extra entre semana (%)"><input type="number" min="0" step="1" value={selected.recargoSemana} onChange={(e) => patchEmployee(selected.id, { recargoSemana: e.target.value })} /></Field>
                       <Field label="Extra/diferencia sábado (%)"><input type="number" min="0" step="1" value={selected.recargoSabado} onChange={(e) => patchEmployee(selected.id, { recargoSabado: e.target.value })} /></Field>
@@ -2072,6 +2202,7 @@ ${cuerpo}
                       <ReadField label="Feriado trabajado" value={selected.recargoFeriado ? `${selected.recargoFeriado}%` : ""} />
                     </div>
                   )}
+                  {selected.periodos && <p className="hint">Los valores de cada mes se cargan y modifican en la sección Períodos.</p>}
                 </SectionCard>
               </>
             )}
@@ -2146,14 +2277,14 @@ ${cuerpo}
             {tab === "conceptos" && (
               <>
                 <div className="vig-bar">
-                  <p className="hint">Estos valores se usan en la liquidación de todos los meses desde la fecha indicada. Los meses anteriores conservan lo que ya se liquidó. Los adelantos y la mercadería se cargan por mes en la sección Novedades.</p>
+                  <p className="hint">El presentismo, el no remunerativo y los adicionales de cada mes se cargan en la sección Períodos. Los embargos se cargan acá, desde la fecha indicada. Los adelantos y la mercadería se cargan por mes en la sección Novedades.</p>
                   <Field label="Vigente desde">
                     <input type="month" value={cfDesde} onChange={(e) => e.target.value && setCfDesde(e.target.value)} />
                   </Field>
                 </div>
 
                 <SectionCard accent="var(--good)" title="Presentismo y no remunerativo" subtitle="Montos mensuales fijos. El no remunerativo no entra en la base del aguinaldo.">
-                  {editMode ? (
+                  {editMode && !selected.periodos ? (
                     <div className="field-grid">
                       <Field label="Presentismo (ARS)"><input type="number" min="0" step="0.01" value={cfActual.presentismo} onChange={(e) => patchCF({ presentismo: e.target.value })} /></Field>
                       <Field label="No remunerativo (ARS)"><input type="number" min="0" step="0.01" value={cfActual.noRemunerativo} onChange={(e) => patchCF({ noRemunerativo: e.target.value })} /></Field>
@@ -2167,7 +2298,7 @@ ${cuerpo}
                 </SectionCard>
 
                 <SectionCard accent="var(--good)" title="Adicionales" subtitle="Conceptos que se suman todos los meses.">
-                  {editMode ? (
+                  {editMode && !selected.periodos ? (
                     <>
                       <div className="row-list">
                         {cfActual.adicionales.map((a) => (
@@ -2274,7 +2405,7 @@ ${cuerpo}
               </div>
             </div>
 
-            {((novedadesEmployee.liquidacionesCerradas || {})[key]) && <div className="cierre-aviso">Este mes está cerrado en Liquidación: los cambios no modifican lo ya liquidado. Para que se reflejen, reabrí el mes.</div>}
+            {avisoPeriodo(novedadesEmployee)}
             <SectionCard accent="var(--warn)" title="Adelantos" subtitle="Dinero adelantado durante el mes, se descuenta de la liquidación.">
               <div className="row-list">
                 {(mesNov.adelantos || []).map((a) => (
@@ -2333,7 +2464,7 @@ ${cuerpo}
               </div>
             </div>
 
-            {((calendarEmployee.liquidacionesCerradas || {})[key]) && <div className="cierre-aviso">Este mes está cerrado en Liquidación: los cambios no modifican lo ya liquidado. Para que se reflejen, reabrí el mes.</div>}
+            {avisoPeriodo(calendarEmployee)}
             <SectionCard
               accent="var(--primary)" title="Calendario"
               subtitle={`Editá horas, marcá falta (✕) o feriado (★) en cualquier día. Usá "Carga de horas esperadas" para completar el mes según lo definido en Horas esperadas.`}
@@ -2403,6 +2534,7 @@ ${cuerpo}
                   </div>
                 </div>
               </div>
+              {avisoPeriodo()}
               <SectionCard accent="var(--primary)" title="Resumen del mes" subtitle="Se calcula solo. Los meses cerrados muestran lo que se liquidó en su momento. Tocá un legajo para ver el detalle.">
                 {filas.length === 0 ? <p className="hint">No hay legajos activos.</p> : (
                   <div style={{ overflowX: "auto" }}>
@@ -2439,15 +2571,13 @@ ${cuerpo}
                 <div className="sub">Liquidación — {MESES[cursor.month]} {cursor.year}</div>
               </div>
               <div className="header-actions">
-                {liquidacionVigente && liquidacionVigente.cerrada
-                  ? <button className="btn-secondary" onClick={reabrirMesIndividual}>Reabrir mes</button>
-                  : <button className="btn-save" onClick={cerrarMesIndividual}>Cerrar mes</button>}
+                <button className="btn-secondary" onClick={() => setSection("periodos")}>Ir a Períodos</button>
               </div>
             </div>
 
             <SectionCard
               accent="var(--primary)" title="Liquidación mensual"
-              subtitle={liquidacionVigente && liquidacionVigente.cerrada ? `Mes cerrado el ${liquidacionVigente.cerradoEn}: se muestra lo liquidado en su momento y no cambia.` : "Mes abierto: se calcula con el valor hora, el calendario y las novedades actuales. Cerrá el mes para congelar lo liquidado."}
+              subtitle={liquidacionVigente && liquidacionVigente.cerrada ? `Mes cerrado el ${liquidacionVigente.cerradoEn}: se muestra lo liquidado en su momento y no cambia.` : "Se calcula con los valores del período, el calendario y las novedades. El mes se cierra desde Períodos."}
               headerExtra={
                 <div className="month-nav">
                   <button onClick={() => changeMonth(-1)} aria-label="Mes anterior"><IconChevron dir="left" /></button>
@@ -2552,6 +2682,7 @@ ${cuerpo}
               El selector se abre directamente en el Escritorio: si querés guardar ahí mismo sin crear una subcarpeta, simplemente elegí "Escritorio" y confirmá, sin entrar a ninguna carpeta.
             </p>
 
+            {avisoPeriodo()}
             <div className="no-print">
               <SectionCard
                 accent="var(--primary)" title="Semana de pago"
@@ -2624,6 +2755,24 @@ ${cuerpo}
             </SectionCard>
           </>
         )}
+
+        {section === "periodos" && (periodos ? (
+          <Periodos
+            periodos={periodos}
+            empleados={empleados.filter((e) => e.activo !== false)}
+            inicio={INICIO_PERIODOS}
+            mesAnterior={(k) => { const { year, month } = keyParts(k); const d = shiftMonth(year, month, -1); return monthKey(d.year, d.month); }}
+            mesSiguiente={(k) => { const { year, month } = keyParts(k); const d = shiftMonth(year, month, 1); return monthKey(d.year, d.month); }}
+            etiqueta={desdeLabel}
+            money={money}
+            uid={uid}
+            valores={valoresDe}
+            liquidar={computeLiquidacionCompleta}
+            onGuardar={guardarPeriodo}
+            onCerrar={cerrarPeriodo}
+            askConfirm={askConfirm}
+          />
+        ) : <p className="hint">No se pudieron cargar los períodos. Recargá la página.</p>)}
 
         {section === "estadisticas" && (
           <>
